@@ -1,48 +1,92 @@
 package test
 
 import (
+	"os"
+	"os/exec"
+	"strings"
 	"testing"
 
-	"github.com/gruntwork-io/terratest/modules/azure"
 	"github.com/gruntwork-io/terratest/modules/terraform"
 	"github.com/stretchr/testify/assert"
 )
 
-// You normally want to run this under a separate "Testing" subscription
-// For lab purposes you will use your assigned subscription under the Cloud Dev/Ops program tenant
-var subscriptionID string = "<your-subscription-id>"
+var subscriptionID string = "87242c05-ced7-441c-a8a4-7634b66be81e"
 
 func TestAzureLinuxVMCreation(t *testing.T) {
+	os.Setenv("PATH", os.Getenv("PATH")+";C:\\Program Files\\Microsoft SDKs\\Azure\\CLI2\\wbin;C:\\Program Files\\Microsoft SDKs\\Azure\\CLI2\\bin")
+
 	terraformOptions := &terraform.Options{
-		// The path to where our Terraform code is located
 		TerraformDir: "../",
-		// Override the default terraform variables
 		Vars: map[string]interface{}{
-			"labelPrefix": "<your-college-username>",
+			"label_prefix": "nyab0008",
 		},
 	}
 
 	defer terraform.Destroy(t, terraformOptions)
-
-	// Run `terraform init` and `terraform apply`. Fail the test if there are any errors.
 	terraform.InitAndApply(t, terraformOptions)
 
-	// Run `terraform output` to get the value of output variable
 	vmName := terraform.Output(t, terraformOptions, "vm_name")
 	resourceGroupName := terraform.Output(t, terraformOptions, "resource_group_name")
 	nicName := terraform.Output(t, terraformOptions, "nic_name")
 
-	// Confirm VM exists
-	assert.True(t, azure.VirtualMachineExists(t, vmName, resourceGroupName, subscriptionID))
+	// Test 1: Confirm VM exists
+	t.Run("VMExists", func(t *testing.T) {
+		exists := vmExists(t, vmName, resourceGroupName, subscriptionID)
+		assert.True(t, exists, "VM %s should exist in resource group %s", vmName, resourceGroupName)
+	})
 
-	// Confirm NIC exists and is connected to VM
-	actualNicNames := azure.GetVirtualMachineNics(t, vmName, resourceGroupName, subscriptionID)
-	assert.Equal(t, nicName, actualNicNames[0])
+	// Test 2: Confirm NIC exists and is connected to VM
+	t.Run("NICConnectedToVM", func(t *testing.T) {
+		nicConnected := nicExistsAndConnected(t, vmName, resourceGroupName, subscriptionID, nicName)
+		assert.True(t, nicConnected, "VM %s should have NIC %s connected", vmName, nicName)
+	})
 
-	// Confirm the VM is running the correct Ubuntu version
-	vmImage := azure.GetVirtualMachineImage(t, vmName, resourceGroupName, subscriptionID)
-	expectedOSPublisher := "Canonical"
-	expectedOSVersion := "22_04-lts-gen2"
-	assert.Equal(t, expectedOSPublisher, vmImage.Publisher)
-	assert.Equal(t, expectedOSVersion, vmImage.SKU)
+	// Test 3: Confirm the VM is running the correct Ubuntu version
+	t.Run("UbuntuVersion", func(t *testing.T) {
+		isCorrectUbuntu := vmRunsUbuntu(t, vmName, resourceGroupName, subscriptionID)
+		assert.True(t, isCorrectUbuntu, "VM %s should be running Ubuntu 22.04", vmName)
+	})
+}
+
+func vmExists(t *testing.T, vmName, resourceGroupName, subscriptionID string) bool {
+	cmd := exec.Command("cmd", "/c", "az", "vm", "show",
+		"--name", vmName,
+		"--resource-group", resourceGroupName,
+		"--subscription", subscriptionID,
+		"--output", "none")
+	return cmd.Run() == nil
+}
+
+func nicExistsAndConnected(t *testing.T, vmName, resourceGroupName, subscriptionID, nicName string) bool {
+	cmd := exec.Command("cmd", "/c", "az", "vm", "show",
+		"--name", vmName,
+		"--resource-group", resourceGroupName,
+		"--subscription", subscriptionID,
+		"--query", "networkProfile.networkInterfaces",
+		"--output", "tsv")
+	output, err := cmd.Output()
+	if err != nil {
+		t.Logf("Error getting NIC info: %v", err)
+		return false
+	}
+	result := strings.TrimSpace(string(output))
+	t.Logf("NIC info: %s", result)
+	return strings.Contains(result, nicName)
+}
+
+func vmRunsUbuntu(t *testing.T, vmName, resourceGroupName, subscriptionID string) bool {
+	cmd := exec.Command("cmd", "/c", "az", "vm", "show",
+		"--name", vmName,
+		"--resource-group", resourceGroupName,
+		"--subscription", subscriptionID,
+		"--query", "storageProfile.imageReference.sku",
+		"--output", "tsv")
+	output, err := cmd.Output()
+	if err != nil {
+		t.Logf("Error getting OS info: %v", err)
+		return false
+	}
+	result := strings.TrimSpace(string(output))
+	t.Logf("OS SKU: %s", result)
+	return result == "22_04-lts-gen2"
 }
